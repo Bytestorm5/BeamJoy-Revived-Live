@@ -18,13 +18,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # BeamJoy's plugin API helper (GPL, loaded from BeamJoy's own folder in production) : the
-      # server plugin's tests load the real one
+      # server plugin's tests load the real one, and check the pages with BeamJoy's own services
       - uses: actions/checkout@v4
         with:
           repository: foodcache3/BeamJoy-Revived
           ref: ${{ matrix.beamjoy }}
           path: .beamjoy
-          sparse-checkout: BeamJoyServer/api
+          sparse-checkout: |
+            BeamJoyServer/api
+            BeamJoyServer/services
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

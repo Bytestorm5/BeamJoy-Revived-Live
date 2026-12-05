@@ -3,13 +3,14 @@ BeamJoy Live : the "BeamJoy Live" page in BeamJoy's main window (BJL.page), a bu
 rail and a tab in the full window. Each player sees their own : their site account (link it from
 here : the plugin asks the site for a code, the player approves it in their browser, and their game
 keeps the token), the laps they drove this session and what became of them, the site's leaderboard
-of the race they drove last, and buttons to the window's Upload tab and the site.
+of the race they drove last, and buttons to the site. "Upload a race" turns the page into the
+upload form (upload.lua) until the player goes back.
 ]]
 
 local U = BJL.util
 local G = {
     ID = "live",
-    --- playerID -> {opened, link, laps, board, boardAt}
+    --- playerID -> {opened, view, link, laps, board, boardAt, upload}
     state = {},
     MAX_LAPS = 6,
     BOARD_SIZE = 10,
@@ -23,11 +24,12 @@ local function P() return BJL.players end
 local function stateOf(playerID)
     local s = G.state[playerID]
     if not s then
-        s = { laps = {} }
+        s = { laps = {}, view = "home" }
         G.state[playerID] = s
     end
     return s
 end
+G.stateOf = stateOf
 
 local function host()
     return (S().values.siteUrl:gsub("^https?://", ""))
@@ -59,6 +61,7 @@ function G.blocksFor(playerID)
         }
     end
     local s = stateOf(playerID)
+    if s.view == "upload" then return BJL.upload.blocks(playerID) end
     local account = P().account(playerID)
     local blocks = {}
     local function add(b) blocks[#blocks + 1] = b end
@@ -247,7 +250,15 @@ local ACTIONS = {
         openUrl(playerID, link and link.verifyUrl)
     end,
     unlink = unlink,
-    upload = function(playerID) P().toClient(playerID, "BJLOpen", { tab = "upload" }) end,
+    upload = function(playerID)
+        stateOf(playerID).view = "upload"
+        BJL.upload.action(playerID, "upload")
+    end,
+    home = function(playerID)
+        stateOf(playerID).view = "home"
+        BJL.upload.leave(playerID)
+        G.refresh(playerID)
+    end,
     site = function(playerID) openUrl(playerID, S().values.siteUrl) end,
     board = function(playerID)
         local board = stateOf(playerID).board
@@ -275,10 +286,12 @@ function G.register()
         stateOf(playerID).opened = true
         G.refresh(playerID)
     end)
-    BJ.onPageAction(function(pageId, action, _, by)
+    BJ.onPageAction(function(pageId, action, values, by)
         if pageId ~= G.ID or type(by) ~= "table" or not tonumber(by.id) then return end
+        local playerID = tonumber(by.id)
+        if stateOf(playerID).view == "upload" and BJL.upload.action(playerID, action, values) then return end
         local fn = ACTIONS[action]
-        if fn then fn(tonumber(by.id)) end
+        if fn then fn(playerID) end
     end)
 end
 

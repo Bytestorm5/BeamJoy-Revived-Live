@@ -22,8 +22,8 @@ Freeroam runs : the API has no event for them, so the player's game reports each
 (BJLFreeroamLap) and the plugin posts it, flying.
 
 After each lap : a line on BeamJoy's HUD for a site PB or record (and the first lap of a run), the
-racer's site rank beside their name on the race HUD, "Site PB" on their result, and the window and
-the BeamJoy Live page get the lap.
+racer's site rank beside their name on the race HUD, "Site PB" on their result, and the BeamJoy
+Live page gets the lap.
 ]]
 
 local U = BJL.util
@@ -154,7 +154,7 @@ local function siteHost()
     return (S().values.siteUrl:gsub("^https?://", ""))
 end
 
---- what became of a lap : the racer's HUD, their labels, their game's window, the page
+--- what became of a lap : the racer's HUD, their labels, the page
 local function report(run, lap, route, res)
     local status = res.status or "posted"
     local entry = {
@@ -198,10 +198,7 @@ local function report(run, lap, route, res)
     elseif status == "failed" then
         hud(run.playerID, "BeamJoy Live : lap not posted (" .. tostring(res.error) .. ")", "bad")
     end
-    if run.playerID ~= nil then
-        P().toClient(run.playerID, "BJLLapResult", entry)
-        if BJL.page then BJL.page.onLap(run.playerID, entry) end
-    end
+    if run.playerID ~= nil and BJL.page then BJL.page.onLap(run.playerID, entry) end
 end
 
 ---@param run table
@@ -263,11 +260,9 @@ local function withdraw(run, why)
                             run.sitePB, run.siteRecord = false, false
                             setFields(run, { { key = "best", value = "" }, { key = "rank", value = "" } })
                         end
-                        if run.playerID ~= nil then
-                            local entry = { name = route.title, route = { slug = route.slug, title = route.title, url = route.url },
-                                status = "withdrawn" }
-                            P().toClient(run.playerID, "BJLLapResult", entry)
-                            if BJL.page then BJL.page.onLap(run.playerID, entry) end
+                        if run.playerID ~= nil and BJL.page then
+                            BJL.page.onLap(run.playerID, { name = route.title, status = "withdrawn",
+                                route = { slug = route.slug, title = route.title, url = route.url } })
                         end
                     else
                         U.log("couldn't withdraw run " .. run.site .. " : " .. BJL.web.errorOf(status, data))

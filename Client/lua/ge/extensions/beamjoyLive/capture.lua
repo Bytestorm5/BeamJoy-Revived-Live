@@ -1,16 +1,17 @@
 --[[
 BeamJoy Live : captures for the site (extension `beamjoyLive_capture`).
 
-  screenshot()    the game's own screenshot (as Ctrl+P takes it), handed to the window as base64
+  screenshot()    the game's own screenshot (as Ctrl+P takes it), handed to the UI module as base64
   aerial(raceId)  flies the free camera over a race, looking straight down, and screenshots it.
                   The level's view distance is raised for it ; the camera never goes higher than
                   what's drawn (above that the picture is all sky), so a big race may take several
-                  overlapping shots. The window stitches them by their world boxes, so the site
-                  can lay the route over the result
-  roads()         the level's road graph (`map.getMap()`, the one the game's navigation uses), for
+                  overlapping shots. The UI module stitches them by their world boxes, so the
+                  site can lay the route over the result
+  roadMap()       the level's road graph (`map.getMap()`, the one the game's navigation uses), for
                   the site's road maps. Exact world coordinates, no calibration involved
 
-The UI hides its own window before asking for a picture.
+The BeamJoy Live page asks for the pictures (its Upload form) : BeamJoy's main window and the game's
+UI are hidden while they're taken, and the page comes back after.
 ]]
 
 local M = {
@@ -134,20 +135,28 @@ local function setGameUi(visible)
     end)
 end
 
-function M.screenshot()
-    if M.busy then return end
+local function refuseBusy(kind, raceId)
+    beamjoyLive_main.send("BJLCaptured", { kind = kind, raceId = raceId, error = "Already taking a picture." })
+end
+
+---@param raceId integer the race the picture is for
+function M.screenshot(raceId)
+    if M.busy then return refuseBusy("screenshot", raceId) end
     M.busy = true
+    local restoreMenus = beamjoyLive_main.hideMenus()
     core_jobsystem.create(function(job)
         setGameUi(false)
         job.sleep(.4)
         local data, mimeOrErr = takeShot(job)
         setGameUi(true)
+        restoreMenus()
         M.busy = false
         if not data then
-            beamjoyLive_main.send("BJLCaptured", { kind = "screenshot", error = mimeOrErr })
+            beamjoyLive_main.send("BJLCaptured", { kind = "screenshot", raceId = raceId, error = mimeOrErr })
         else
             beamjoyLive_main.send("BJLCaptured", {
                 kind = "screenshot",
+                raceId = raceId,
                 dataUrl = "data:" .. mimeOrErr .. ";base64," .. base64(data),
             })
         end
@@ -286,13 +295,14 @@ M.ceilingFor = ceilingFor
 
 ---@param raceId integer
 function M.aerial(raceId)
-    if M.busy then return end
+    if M.busy then return refuseBusy("aerial", raceId) end
     local race = beamjoyLive_main.findRace(raceId)
     local ext = race and raceExtent(race)
     if not ext then
-        return beamjoyLive_main.send("BJLCaptured", { kind = "aerial", error = "That race has no gates." })
+        return beamjoyLive_main.send("BJLCaptured", { kind = "aerial", raceId = raceId, error = "That race has no gates." })
     end
     M.busy = true
+    local restoreMenus = beamjoyLive_main.hideMenus()
 
     core_jobsystem.create(function(job)
         local prevCam = core_camera.getActiveCamName and core_camera.getActiveCamName() or nil
@@ -327,7 +337,7 @@ function M.aerial(raceId)
                     count = #plan.centers,
                     area = plan.area,
                     dataUrl = "data:" .. mimeOrErr .. ";base64," .. base64(data),
-                    -- the window turns this into the shot's box once it knows the picture's shape
+                    -- the UI module turns this into the shot's box once it knows the picture's shape
                     center = c,
                     halfHeight = plan.halfHeight,
                 })
@@ -335,6 +345,7 @@ function M.aerial(raceId)
         end
         setGameUi(true)
         restoreSky()
+        restoreMenus()
         pcall(function()
             if prevFov then core_camera.setFOV(0, prevFov) end
             if prevCam then core_camera.setByName(0, prevCam) end
@@ -379,12 +390,6 @@ function M.roadMap()
     end
     if #nodes < 2 or #edges < 1 then return nil end
     return { v = 1, nodes = nodes, edges = edges }
-end
-
-function M.roads()
-    local level = beamjoyLive_main.level()
-    local roads = level and M.roadMap()
-    beamjoyLive_main.send("BJLRoads", { level = level, map = roads })
 end
 
 return M

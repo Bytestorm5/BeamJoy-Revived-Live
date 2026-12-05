@@ -134,26 +134,55 @@ def main_ext():
         }
         beamjoy_vehicles = { getModelLabel = function(m) return m == "etk800" and "ETK 800-Series" or "?" end }
         beamjoyLive_laps = { attach = function() end }
+        captures = {}
+        beamjoyLive_capture = {
+            screenshot = function(id) table.insert(captures, { "screenshot", id }) end,
+            aerial = function(id) table.insert(captures, { "aerial", id }) end,
+            roadMap = function() return { v = 1, nodes = { { 0, 0, 0, 3 }, { 10, 0, 0, 3 } }, edges = { { 0, 1 } } } end,
+        }
+        windowCalls = {}
+        beamjoy_communications_ui = {
+            windowStates = { main = true },
+            closeWindow = function(w) table.insert(windowCalls, "close " .. w) end,
+            requestOpenWindow = function(w) table.insert(windowCalls, "open " .. w) end,
+        }
         be = { getPlayerVehicle = function() return { getJBeamFilename = function() return "etk800" end } end,
                getObjectByID = function() return { getJBeamFilename = function() return "etk800" end } end }
     """)
     m = load_ext(rt, "main")
-    m.dispatch("requestRaces")
-    races = rt.eval("function() for _, d in ipairs(ui) do if d.event == 'BJLRaces' then return d.payload end end end")()
-    counts = {r.name: r.props for r in races.values()}
-    check("main: prop counts from the cache's propTotal, or the props", counts == {"R": 12, "Old": 3}, counts)
-    rt.execute("ui = {}")
-    m.dispatch("requestRace", rt.table(5))
-    check("main: a race waits for its props", rt.eval("#ui") == 0)
-    rt.execute("propsCallback({ { model = 'cone' }, { model = 'cone' } })")
-    race = rt.eval("ui[1] and ui[1].payload.race")
-    check("main: the race goes to the window with its props", race is not None and len(race.props) == 2, race)
-    check("main: the cache's race isn't changed", rt.eval("beamjoy_races.data[1].props") is None)
-
-    # the plugin's messages
     m.onBJClientReady()
     from_server = lambda event, payload: rt.eval(f"handlers[{json.dumps(event)}]")(escape(json.dumps(payload)))
     sent = lambda: [(e.event, json.loads(unescape(e.data)) if e.event != "BJLHello" else None) for e in rt.eval("toServer").values()]
+
+    # the page's Upload form : the race goes to the UI module with its props
+    rt.execute("ui = {}")
+    from_server("BJLUpload", {"kind": "route", "raceId": 5, "form": {"title": "My race"}})
+    check("main: an upload waits for the race's props", rt.eval("#ui") == 0)
+    rt.execute("propsCallback({ { model = 'cone' }, { model = 'cone' } })")
+    start = rt.eval("ui[1] and ui[1].event == 'BJLUploadStart' and ui[1].payload")
+    check("main: the upload goes to the UI module with the race and its props", start and len(start.race.props) == 2 and
+          start.form.title == "My race" and start.level == "italy", start)
+    check("main: the cache's race isn't changed", rt.eval("beamjoy_races.data[1].props") is None)
+    rt.execute("toServer = {}")
+    from_server("BJLUpload", {"kind": "route", "raceId": 99, "form": {}})
+    gone = dict(sent()).get("BJLUploadResult")
+    check("main: a race that's gone fails the upload", gone and gone["ok"] is False and gone["raceId"] == 99, sent())
+    from_server("BJLCapture", {"kind": "aerial", "raceId": 5})
+    from_server("BJLCapture", {"kind": "screenshot", "raceId": 5})
+    check("main: the page's capture buttons take the pictures",
+          [list(c.values()) for c in rt.eval("captures").values()] == [["aerial", 5], ["screenshot", 5]])
+    rt.execute("ui = {}")
+    from_server("BJLMediaRemove", {"raceId": 5, "what": "aerial"})
+    check("main: removing a picture goes to the UI module", rt.eval("ui[1] and ui[1].event") == "BJLMediaRemove")
+    rt.execute("toServer = {}")
+    m.dispatch("media", rt.table(rt.table_from({"raceId": 5, "images": 2, "aerial": True, "done": True})))
+    check("main: the UI module's pictures are reported to the plugin", dict(sent()).get("BJLMedia", {}).get("images") == 2, sent())
+    restore = m.hideMenus()
+    restore()
+    check("main: BeamJoy's main window closes for a picture and comes back on the page",
+          list(rt.eval("windowCalls").values()) == ["close main", "open main"] and
+          any(getattr(d, "payload", None) is None and d == "p:BeamJoyLive/live" for d in rt.eval("ui").values()),
+          list(rt.eval("windowCalls").values()))
     rt.execute("toServer = {}")
     from_server("BJLConfig", {"siteUrl": "https://site.example/", "leaderboards": True, "liveSessions": True})
     got = dict(sent())
@@ -166,9 +195,18 @@ def main_ext():
     check("main: an account set by the BeamJoy page is kept", m.account.token == "bjl_from_page" and
           rt.eval("written['settings/beamjoyLive/account.json'].token") == "bjl_from_page")
     check("main: and the plugin told", dict(sent()).get("BJLAccount", {}).get("token") == "bjl_from_page", sent())
+    # the site has no road map of this level : it goes through the relay, answered in Lua
+    rt.execute("toServer = {}")
+    from_server("BJLRoads", {"level": "italy"})
+    head = dict(sent()).get("BJLHttp")
+    check("main: the road map is posted through the relay, with the token", head and head["path"] == "/api/game/levels/italy/roads" and
+          head["token"] == "bjl_from_page", sent())
     rt.execute("ui = {}")
-    from_server("BJLLapResult", {"name": "Loop", "status": "posted", "rank": 2})
-    check("main: lap results go to the window", rt.eval("ui[1] and ui[1].event") == "BJLLapResult")
+    from_server("BJLHttpResult", {"id": head["id"], "status": 200, "parts": 0})
+    check("main: its answer stays in Lua", rt.eval("#ui") == 0)
+    rt.execute("toServer = {}")
+    from_server("BJLRoads", {"level": "utah"})
+    check("main: not for another level", rt.eval("#toServer") == 0)
     from_server("BJLAccountSet", {"clear": True})
     check("main: unlinked from the page", m.account is None)
 
@@ -308,6 +346,7 @@ class Plugin:
         for map_, list_ in (races or {}).items():
             json.dump(list_, open(os.path.join(self.server, "BeamJoyData/db/activities", f"{map_}_races.json"), "w"))
         self.map = map_name
+        self.races = races
         self.build = build
         self.site = site
         self.requests = []      # what the plugin asked the site
@@ -407,6 +446,9 @@ class Plugin:
             return {"players": self.online}
         if method == "maps.list":
             return {"maps": [{"name": self.map, "label": "Test Map"}]}
+        if method == "races.list":
+            return {"map": self.map, "races": [{"id": r["id"], "name": r["name"], "loopable": r["loopable"], "gates": len(r["gates"])}
+                                               for r in (self.races or {}).get(self.map, [])]}
         return {}
 
     def fire(self, event, *args):
@@ -448,6 +490,21 @@ class Plugin:
     def requests_to(self, path, method="POST"):
         return [r for r in self.requests if r[1] == path and r[0] == method]
 
+    def last_lap(self, pid):
+        """the newest lap on a player's BeamJoy Live page"""
+        return lua_to_py(self.rt.eval(f"BJL.page.state[{pid}] and BJL.page.state[{pid}].laps[1]")) or {}
+
+    def page_of(self, pid):
+        """the blocks a player's BeamJoy Live page shows now"""
+        page = [c for c in self.calls_of("pages.update") if c.get("players") == [pid]]
+        return page[-1]["blocks"] if page else []
+
+    def act(self, pid, action, values=None):
+        """a click on a player's BeamJoy Live page"""
+        self.emit("PageAction", {"plugin": "BeamJoyLive", "page": "live", "action": action, "values": values or {},
+                                 "by": {"id": pid, "name": f"P{pid}"}})
+        self.flush()
+
     def client_events(self, pid, event):
         return [p for (i, e, p) in self.to_client if i == pid and e == event]
 
@@ -467,7 +524,8 @@ TEST_RACES = {"testmap": [
 def fake_site(method, path, data, token):
     if path == "/api/game/routes/match":
         slug = {3: "loop", 2: "sprint"}.get(len(data["gates"])) if data["gates"][0] == [0, 0, 0] else None
-        return 200, {"route": {"slug": slug, "title": slug.title(), "url": f"https://site.example/routes/{slug}", "sectors": 3} if slug else None}
+        return 200, {"route": {"slug": slug, "title": slug.title(), "url": f"https://site.example/routes/{slug}", "sectors": 3,
+                               "canEdit": token == "bjl_tok1"} if slug else None}
     if path == "/api/game/laps":
         return 200, {"isPB": True, "isRecord": data["lapMs"] < 90000, "bestLapMs": data["lapMs"], "theoreticalMs": None,
                      "rank": 1, "drivers": 4, "start": data["start"]}
@@ -486,7 +544,9 @@ def fake_site(method, path, data, token):
     if path.startswith("/api/game/levels/"):
         return 200, {"level": path.rsplit("/", 1)[1], "roads": False}
     if path == "/api/game/me":
-        return 200, {"ok": True}
+        if token == "bjl_revoked":
+            return 401, {"error": "Link this game again."}
+        return 200, {"ok": True, "user": {"name": "One renamed", "slug": "one"}} if token == "bjl_tok1" else {"ok": True}
     return 404, {"error": "Not found."}
 
 
@@ -495,6 +555,7 @@ def plugin(bj_repo):
                races=TEST_RACES, site=fake_site)
     try:
         plugin_tests(p)
+        beamjoy_page_check(bj_repo, p.calls)
     finally:
         p.close()
     # BeamJoy without its API (before 2.0) : the plugin stays off
@@ -513,6 +574,61 @@ def plugin(bj_repo):
         check("plugin: on BeamJoy 2.0.1, racers are known by player ID", r.requests_to("/api/game/laps")[0][2]["run"] == "S9#1#p1")
     finally:
         r.close()
+
+
+def beamjoy_page_check(bj_repo, calls):
+    """Every page the plugin sent, through BeamJoy's own server-side checks (services/pluginPages.lua,
+    pluginUi.lua, pluginOverlay.lua from the checkout) : nothing refused, no block or field dropped."""
+    services = os.path.join(bj_repo, "BeamJoyServer/services")
+    if not os.path.exists(os.path.join(services, "pluginPages.lua")):
+        print("skip BeamJoy's page checks (no BeamJoyServer/services in BJ_REPO)")
+        return
+    rt = lua54.LuaRuntime(unpack_returned_tuples=True)
+    rt.globals().py_json = lambda t: json.dumps(lua_to_py(t))
+    rt.globals().json_decode = lambda s: py_to_lua(rt, json.loads(s))
+    rt.execute("""
+        function table.find(t, fn) for k, v in pairs(t) do if fn(v, k) then return v, k end end end
+        function table.clone(t) local o = {} for k, v in pairs(t) do o[k] = v end return o end
+        function table.assign(t, ...) for _, s in ipairs({ ... }) do for k, v in pairs(s) do t[k] = v end end return t end
+        function table.length(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
+        function math.clamp(v, a, b) return math.max(a, math.min(b, v)) end
+        local none = { forEach = function() end, any = function() return false end, find = function() end }
+        services_players = { players = none }
+        services_clockSync = { nowMs = function() return 0 end }
+        communications_tx = { sendToPlayer = function() end, broadcast = function() end }
+        communications_rx = { addHandler = function() end }
+        utils_json = { stringifyRaw = py_json }
+        LogWarn = print
+    """)
+    for name in ("pluginOverlay", "pluginUi", "pluginPages"):
+        src = open(os.path.join(services, name + ".lua"), encoding="utf-8").read()
+        rt.globals()["services_" + name] = rt.execute(src)
+    pages = rt.globals().services_pluginPages
+    problems, checked, seen = [], 0, {}
+    for method, params in calls:
+        if method not in ("pages.register", "pages.update"):
+            continue
+        params = dict(params)
+        params.pop("players", None)  # connected players : BeamJoy's own bookkeeping, not checked here
+        res = (pages.register if method == "pages.register" else pages.update)("BeamJoyLive", py_to_lua(rt, params))
+        ok, why = (res[0], res[1]) if isinstance(res, tuple) else (res, None)
+        checked += 1
+        if not ok:
+            problems.append((method, why))
+            continue
+        page = rt.eval("services_pluginPages.pages['BeamJoyLive/live']")
+        blocks = params.get("blocks") or []
+        out = lua_to_py(page.content.blocks) or []
+        fields_in = [b["id"] for b in blocks if b.get("type") == "field"]
+        fields_out = sorted(lua_to_py(page.content.fields) or {})
+        if len(out) != len(blocks) or sorted(fields_in) != fields_out:
+            problems.append((method, f"{len(blocks)} blocks -> {len(out)}, fields {fields_in} -> {fields_out}"))
+        seen.setdefault(json.dumps(out, sort_keys=True), out)
+    # BJL_PAGES=<file> : the pages as BeamJoy sends them to games, for tools/ui-harness
+    if os.environ.get("BJL_PAGES"):
+        json.dump(list(seen.values()), open(os.environ["BJL_PAGES"], "w"), indent=1, ensure_ascii=False)
+        print(f"wrote {len(seen)} pages to {os.environ['BJL_PAGES']}")
+    check(f"BeamJoy's page checks keep every block and field ({checked} pages)", checked > 10 and not problems, problems[:3])
 
 
 def lap_event(session, race_id, lap, ms, racer=None, phase=1, sectors=None, options=None, phase_info=None, map_name="testmap"):
@@ -574,7 +690,7 @@ def plugin_tests(p):
     fields = p.calls_of("results.setFields")
     check("plugin: their site rank beside their name on the race HUD, and Site PB on their result",
           fields and fields[-1]["racerKey"] == 1 and {f["key"]: f.get("hud") for f in fields[-1]["fields"]} == {"rank": "only", "best": None}, fields)
-    check("plugin: the game's window hears it", p.client_events(1, "BJLLapResult")[-1]["status"] == "posted")
+    check("plugin: the BeamJoy Live page lists it", p.last_lap(1)["status"] == "posted")
 
     p.emit("RacerLap", lap_event("S1", 7, 2, 89500))
     p.flush()
@@ -635,12 +751,12 @@ def plugin_tests(p):
     p.emit("RacerLap", lap_event("S5", 10, 2, 90000))
     p.flush()
     check("plugin: an unlisted race : told once, nothing posted", len(p.calls_of("hud.message")) == huds + 1 and
-          p.client_events(1, "BJLLapResult")[-1]["status"] == "unlisted")
+          p.last_lap(1)["status"] == "unlisted")
 
     # a race missing from BeamJoy's race file : said plainly, not "not on the site"
     p.emit("RacerLap", lap_event("S10", 99, 1, 90000))
     p.flush()
-    last = p.client_events(1, "BJLLapResult")[-1]
+    last = p.last_lap(1)
     check("plugin: a race BeamJoy's file doesn't have : not posted, said so", last["status"] == "failed" and "race data" in last["error"], last)
 
     # freeroam runs, reported by the game
@@ -663,8 +779,19 @@ def plugin_tests(p):
     texts = json.dumps(page[-1]["blocks"]) if page else ""
     check("plugin: a player's own page : their account, laps and the route's board",
           "Linked to site.example as One" in texts and "Your laps" in texts and "Upload a race" in texts, texts[:300])
-    p.emit("PageAction", {"plugin": "BeamJoyLive", "page": "live", "action": "upload", "values": {}, "by": {"id": 1, "name": "P1"}})
-    check("plugin: Upload opens the game's window", p.client_events(1, "BJLOpen")[-1] == {"tab": "upload"})
+    upload_tests(p)
+    check("plugin: the site's own account name (asked with the token)", p.rt.eval("BJL.players.accounts[1].name") == "One renamed")
+    check("plugin: the site has no road map of this map : one linked game is asked for it",
+          p.client_events(1, "BJLRoads") == [{"level": "testmap"}], p.client_events(1, "BJLRoads"))
+    tab = {o["id"]: o for sec in p.config_tab["sections"] for o in sec["options"]}
+    check("plugin: the Live page's name only shows while the Live page is on",
+          tab["serverName"].get("showIf") == {"option": "liveSessions", "is": True})
+    # a token revoked on the site
+    p.connect(5, "bjl_revoked", {"name": "Five", "slug": "five"})
+    p.flush()
+    check("plugin: a token revoked on the site is dropped, in the game too, and the player told",
+          p.rt.eval("BJL.players.accounts[5]") is None and p.client_events(5, "BJLAccountSet")[-1] == {"clear": True} and
+          "unlinked on the site" in p.calls_of("hud.message")[-1]["text"])
     # linking from the page
     p.emit("PageOpened", {"plugin": "BeamJoyLive", "page": "live", "by": {"id": 2, "name": "P2"}})
     p.emit("PageAction", {"plugin": "BeamJoyLive", "page": "live", "action": "link", "values": {}, "by": {"id": 2, "name": "P2"}})
@@ -718,6 +845,88 @@ def plugin_tests(p):
 
     p.fire("onPlayerDisconnect", 1)
     check("plugin: a player who left is forgotten", p.rt.eval("BJL.players.accounts[1]") is None)
+
+
+def upload_tests(p):
+    """the page's Upload view : a race picked, the form, pictures from the game, the upload"""
+    text = lambda pid: json.dumps(p.page_of(pid), ensure_ascii=False)
+    fields = lambda pid: {b["id"]: b for b in p.page_of(pid) if b.get("type") == "field"}
+    buttons = lambda pid: {i["id"]: i for b in p.page_of(pid) if b.get("type") == "buttons" for i in b["items"]}
+    p.act(1, "upload")
+    race = fields(1).get("race")
+    check("plugin: Upload a race lists the map's races by name, in a select",
+          race and [c["value"] for c in race["choices"]] == ["9", "7", "8", "10"] and race["choices"][1]["label"] == "Loop · circuit · 3 gates",
+          race)
+    check("plugin: under BeamJoy's 24 choices, no paging", "prev" not in buttons(1))
+    p.act(1, "pick", {"race": "7"})
+    f = fields(1)
+    check("plugin: the form : the site's fields, the race's name to start with, a modded map's name and link",
+          f.get("title", {}).get("default") == "Loop" and f["surface"]["control"] == "select" and
+          f.get("mapName", {}).get("default") == "Test Map" and "mapDownloadUrl" in f and len(f) <= 12, list(f))
+    check("plugin: the game drops the last race's pictures", p.client_events(1, "BJLMediaReset")[-1] == {"raceId": 7})
+    check("plugin: already on the site, as the player sees it (theirs : the aerial can go there)",
+          "Already on the site as Loop" in text(1) and p.requests_to("/api/game/routes/match")[-1][3] == "bjl_tok1" and
+          p.rt.eval("BJL.page.state[1].upload.listed.canEdit") is True, text(1)[:400])
+    check("plugin: no pictures yet, nothing to remove", "Screenshots : 0 of 8 · Aerial : none" in text(1) and "unshot" not in buttons(1))
+
+    # a screenshot : the game takes it, its UI module reports what it keeps
+    values = {"title": "Loop GP", "description": "Fast", "surface": "gravel", "corners": "", "tags": "night",
+              "videoUrl": "", "mapName": "Test Map", "mapDownloadUrl": "https://maps.example/test"}
+    p.act(1, "shot", values)
+    check("plugin: Screenshot asks the game for one", p.client_events(1, "BJLCapture")[-1] == {"kind": "screenshot", "raceId": 7})
+    check("plugin: the buttons wait while it's taken", "Taking a screenshot" in text(1) and buttons(1)["send"].get("disabled"))
+    check("plugin: what the player typed stays", fields(1)["title"]["default"] == "Loop GP" and fields(1)["surface"]["default"] == "gravel")
+    p.fire("BJLMedia", 1, escape(json.dumps({"raceId": 7, "images": 1, "aerial": False, "done": True})))
+    check("plugin: the game's pictures counted on the page", "Screenshots : 1 of 8" in text(1) and not buttons(1)["send"].get("disabled"))
+    p.act(1, "aerial", values)
+    p.fire("BJLMedia", 1, escape(json.dumps({"raceId": 7, "images": 1, "aerial": False, "progress": "2/6"})))
+    check("plugin: an aerial's progress", "shot 2/6" in text(1), text(1)[:600])
+    p.fire("BJLMedia", 1, escape(json.dumps({"raceId": 7, "images": 1, "aerial": True, "done": True})))
+    check("plugin: with an aerial, it can go to the route already listed", "reaerial" in buttons(1) and "Aerial : taken" in text(1))
+    p.fire("BJLMedia", 1, escape(json.dumps({"raceId": 8, "images": 5, "aerial": False, "done": True})))
+    check("plugin: another race's pictures don't count", "Screenshots : 1 of 8" in text(1))
+    p.act(1, "unshot", values)
+    check("plugin: Remove last asks the game", p.client_events(1, "BJLMediaRemove")[-1] == {"raceId": 7, "what": "screenshot"})
+
+    p.act(1, "send", dict(values, corners="12x"))
+    check("plugin: corners must be a number", "Corners" in text(1) and not p.client_events(1, "BJLUpload"))
+    p.act(1, "send", dict(values, corners=" 12 "))
+    up = p.client_events(1, "BJLUpload")
+    check("plugin: Upload sends the form to the game", up and up[-1]["kind"] == "route" and up[-1]["raceId"] == 7 and
+          up[-1]["form"]["title"] == "Loop GP" and up[-1]["form"]["cornersOverride"] == 12 and
+          up[-1]["form"]["mapDownloadUrl"] == "https://maps.example/test", up)
+    check("plugin: Uploading…", "Uploading" in text(1))
+    p.fire("BJLUploadResult", 1, escape(json.dumps({"kind": "route", "raceId": 7, "ok": False,
+                                                     "errors": {"videoUrl": "Only YouTube links."}})))
+    check("plugin: the site's errors on the form", "Only YouTube links." in text(1) and not buttons(1)["send"].get("disabled"))
+    p.act(1, "send", values)
+    p.fire("BJLUploadResult", 1, escape(json.dumps({"kind": "route", "raceId": 7, "ok": True, "slug": "loop-gp",
+                                                     "url": "https://site.example/routes/loop-gp"})))
+    check("plugin: done : the new route, and the HUD says so", "Loop GP" in text(1) and "opendone" in buttons(1) and
+          "is on the site" in p.calls_of("hud.message")[-1]["text"], text(1)[:300])
+    p.act(1, "opendone")
+    check("plugin: Open it opens the new route", p.client_events(1, "BJLOpenUrl")[-1]["url"] == "https://site.example/routes/loop-gp")
+    p.act(1, "home")
+    check("plugin: Back to the page's home", "Your laps" in text(1))
+    p.rt.execute("BJL.settings.values.uploads = false")
+    p.act(1, "upload")
+    check("plugin: uploads off on this server", "Uploads are off" in text(1) and "race" not in fields(1))
+    p.rt.execute("BJL.settings.values.uploads = true")
+    p.act(1, "home")
+
+    # a long race list is paged (a select takes 24 choices)
+    many = [{"id": 100 + i, "name": f"Race {i:02d}", "loopable": False, "gates": CIRCUIT_GATES[:2], "defaults": {}} for i in range(45)]
+    saved = p.races
+    p.races = {"testmap": many}
+    p.act(1, "upload")
+    check("plugin: 45 races : 20 at a time", len(fields(1)["race"]["choices"]) == 20 and "1–20 of 45" in text(1) and
+          buttons(1)["prev"].get("disabled"), text(1)[:300])
+    p.act(1, "more")
+    p.act(1, "more")
+    check("plugin: the last page", [c["label"][:7] for c in fields(1)["race"]["choices"]] == ["Race 40", "Race 41", "Race 42", "Race 43", "Race 44"] and
+          buttons(1)["more"].get("disabled"))
+    p.races = saved
+    p.act(1, "home")
 
 
 def relay(site, bj_repo):
@@ -830,7 +1039,13 @@ def plugin_laps_on_site(p, token):
             time.sleep(0.05)
         return False
 
-    results = lambda: p.client_events(1, "BJLLapResult")
+    # what the BeamJoy Live page is told of player 1's laps, oldest first
+    p.rt.execute("""
+        seenLaps = {}
+        local onLap = BJL.page.onLap
+        BJL.page.onLap = function(pid, e) if pid == 1 then table.insert(seenLaps, e) end return onLap(pid, e) end
+    """)
+    results = lambda: lua_to_py(p.rt.eval("seenLaps")) or []
     before = len(results())
     p.emit("RacerLap", lap_event(session, 1, 1, 301000, racer={"id": 1, "racerKey": 1, "name": "Relay", "vehicle": "sbr"},
                                  map_name="west_coast_usa"))

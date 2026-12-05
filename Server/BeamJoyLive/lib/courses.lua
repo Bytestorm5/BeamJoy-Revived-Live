@@ -140,9 +140,11 @@ function C.register()
         local m = type(info) == "table" and info.map or {}
         setMap(m.name, m.label)
         C.races, C.routes = {}, {}
+        BJL.players.onMap()
     end)
     BJ.on("MapChanged", function(data)
         setMap(data and data.to, data and data.to)
+        BJL.players.onMap()
         BJ.call("maps.list", {}, function(ok, result)
             if not ok then return end
             for _, m in ipairs(U.list(result.maps)) do

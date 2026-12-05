@@ -119,40 +119,8 @@ export function createMosaic(area, maxPx = 2048) {
     };
 }
 
-// --- formatting ------------------------------------------------------------------------------
-
-export function formatLap(ms) {
-    if (typeof ms !== "number") return "–";
-    const neg = ms < 0;
-    let t = Math.abs(Math.round(ms));
-    const msPart = String(t % 1000).padStart(3, "0");
-    t = Math.floor(t / 1000);
-    const s = t % 60;
-    const m = Math.floor(t / 60) % 60;
-    const h = Math.floor(t / 3600);
-    const body = h
-        ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${msPart}`
-        : m
-          ? `${m}:${String(s).padStart(2, "0")}.${msPart}`
-          : `${s}.${msPart}`;
-    return (neg ? "-" : "") + body;
-}
-
-/** Base-game levels (the site lists these maps by itself ; others need a name and a link). */
-export const VANILLA_LEVELS = [
-    "west_coast_usa", "east_coast_usa", "italy", "utah", "jungle_rock_island", "johnson_valley",
-    "industrial", "hirochi_raceway", "automation_test_track", "small_island", "derby",
-    "driver_training", "gridmap_v2", "smallgrid",
-];
-
-export const SURFACES = [
-    ["asphalt", "Asphalt"],
-    ["gravel", "Gravel"],
-    ["dirt", "Dirt"],
-    ["mixed", "Mixed"],
-    ["offroad", "Off-road"],
-    ["snow", "Snow / ice"],
-];
+/** Screenshots an upload carries at most (the site's own limit). */
+export const MAX_IMAGES = 8;
 
 // --- the site --------------------------------------------------------------------------------
 
@@ -220,7 +188,7 @@ export function relayTransport(send) {
     return transport;
 }
 
-/** BeamJoy Web's game API, over a transport (see above). */
+/** The parts of BeamJoy Web's game API the game posts itself (uploads), over a transport. */
 export function createSite(getBase, transport) {
     const request = async (method, path, body, { timeout = 20000 } = {}) => {
         if (!getBase()) throw new SiteError("This server hasn't set up BeamJoy Live.", 0);
@@ -239,22 +207,112 @@ export function createSite(getBase, transport) {
         return data;
     };
     return {
-        startLink: (playerName) => request("POST", "/api/game/link", { playerName }),
-        pollLink: (deviceCode) => request("POST", "/api/game/link/poll", { deviceCode }),
-        me: () => request("GET", "/api/game/me"),
-        unlink: () => request("DELETE", "/api/game/me"),
-        match: (course) => request("POST", "/api/game/routes/match", course),
         upload: (body) => request("POST", "/api/game/routes", body, { timeout: 120000 }),
         replaceAerial: (slug, body) =>
             request("POST", `/api/game/routes/${encodeURIComponent(slug)}/aerial`, body, { timeout: 60000 }),
-        leaderboard: (slug, sort = "lap", size = 10, start = "") =>
-            request(
-                "GET",
-                `/api/routes/${encodeURIComponent(slug)}/leaderboard?sort=${sort}&size=${size}` +
-                    (start ? `&start=${encodeURIComponent(start)}` : "")
-            ),
-        level: (level) => request("GET", `/api/game/levels/${encodeURIComponent(level)}`),
-        uploadRoads: (level, map) =>
-            request("POST", `/api/game/levels/${encodeURIComponent(level)}/roads`, map, { timeout: 120000 }),
     };
+}
+
+// --- the upload ------------------------------------------------------------------------------
+
+/**
+ * The upload's pictures and the upload itself (the mod's UI module runs it ; tools/ui-harness too).
+ * `lua(event, ...args)` calls the game's Lua ; `site` is lib.createSite's.
+ */
+export function createUploader({ lua, site, getLevel }) {
+    // the race the pictures are for, its screenshots (JPEG data URLs) and aerial
+    let media = { raceId: null, images: [], aerial: null };
+    let mosaic = null;
+
+    const report = (extra = {}) =>
+        lua("media", {
+            raceId: media.raceId,
+            images: media.images.length,
+            aerial: !!media.aerial,
+            ...extra,
+        });
+    const forRace = (raceId) => {
+        if (media.raceId !== raceId) media = { raceId, images: [], aerial: null };
+    };
+
+    const reset = ({ raceId }) => {
+        media = { raceId, images: [], aerial: null };
+        mosaic = null;
+        report();
+    };
+
+    const remove = ({ raceId, what }) => {
+        if (media.raceId !== raceId) return;
+        if (what === "aerial") media.aerial = null;
+        else media.images.pop();
+        report();
+    };
+
+    // A screenshot arrives whole ; an aerial as shots ("aerialTile", one per part of the race's
+    // area), then "aerial" when the camera is back : the shots are stitched as they come.
+    const captured = async (c) => {
+        const raceId = c.raceId;
+        if (c.kind === "aerialTile") {
+            forRace(raceId);
+            if (!mosaic || mosaic.raceId !== raceId) mosaic = { raceId, ...createMosaic(c.area) };
+            mosaic.add(c.dataUrl, c.center, c.halfHeight).catch(() => {});
+            return report({ progress: `${c.index}/${c.count}` });
+        }
+        const shots = mosaic;
+        mosaic = null;
+        if (c.error) return report({ error: c.error, done: true });
+        try {
+            if (c.kind === "aerial") {
+                if (!shots || shots.raceId !== raceId) throw new Error("No aerial shots came through.");
+                const dataUrl = await shots.finish(0.8);
+                forRace(raceId);
+                media.aerial = { dataUrl, bounds: c.area };
+            } else {
+                // kept small : uploads travel through the server in BeamMP-sized pieces
+                const img = await downscale(c.dataUrl, 1280, 0.8);
+                forRace(raceId);
+                if (media.images.length < MAX_IMAGES) media.images.push(img.dataUrl);
+            }
+            report({ done: true });
+        } catch (e) {
+            report({ error: e.message, done: true });
+        }
+    };
+
+    // { kind: "route" | "aerial", raceId, slug?, form, race, level } : from the page's Upload
+    // button (or "Use this aerial there")
+    const upload = async ({ kind, raceId, slug, form, race, level }) => {
+        const result = { kind, raceId };
+        try {
+            if (kind === "aerial") {
+                if (media.raceId !== raceId || !media.aerial) throw new Error("Capture an aerial first.");
+                await site.replaceAerial(slug, { data: media.aerial.dataUrl, bounds: media.aerial.bounds });
+                result.ok = true;
+            } else {
+                const f = form || {};
+                const res = await site.upload({
+                    shareCode: await raceShareCode(race),
+                    title: f.title,
+                    description: f.description,
+                    surface: f.surface,
+                    tags: f.tags,
+                    videoUrl: f.videoUrl,
+                    cornersOverride: typeof f.cornersOverride === "number" ? f.cornersOverride : undefined,
+                    level: level || getLevel(),
+                    mapName: f.mapName,
+                    mapDownloadUrl: f.mapDownloadUrl,
+                    images: media.raceId === raceId ? media.images : [],
+                    aerial: media.raceId === raceId && media.aerial ? { data: media.aerial.dataUrl, bounds: media.aerial.bounds } : undefined,
+                });
+                Object.assign(result, { ok: true, slug: res.slug, url: res.url });
+                media = { raceId: null, images: [], aerial: null };
+            }
+        } catch (e) {
+            Object.assign(result, { ok: false, error: e.message, errors: (e.body && e.body.errors) || undefined });
+        }
+        lua("uploadResult", result);
+        return result;
+    };
+
+    return { reset, remove, captured, upload, media: () => media };
 }

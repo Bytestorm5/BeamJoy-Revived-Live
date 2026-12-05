@@ -35,7 +35,7 @@ S.TAB = {
             { id = "liveSessions", type = "toggle", label = "Live page", default = false,
                 tooltip = "Everyone's position, car and speed on the site's Live page" },
             { id = "serverName", type = "text", label = "Name on the Live page", maxLength = 80,
-                placeholder = "This server's own name" },
+                placeholder = "This server's own name", showIf = { option = "liveSessions", is = true } },
         } },
         { id = "server", title = "Server", options = {
             { id = "serverKey", type = "text", label = "Server key", secret = true, maxLength = 100,

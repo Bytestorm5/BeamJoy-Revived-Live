@@ -4,7 +4,8 @@ BeamJoy Live : the site, through curl (BJL.web).
 BeamMP's Lua has no HTTPS, so every site request runs curl (built into Windows 10+ and nearly every
 Linux) as a detached process writing to files under tmp/, polled every 200 ms : the server never
 waits on the site. The plugin's own requests (laps, live sessions, linking) and the games' relayed
-ones (the window's uploads and lookups : the game's UI may only connect to localhost) go the same way.
+ones (uploads and road maps, built in the game : its UI may only connect to localhost, its Lua has no
+HTTPS) go the same way.
 
 Relay wire format, both ways : one header event, then the body in parts (BeamMP events are kept
 under 20 KB each), escaped (util.escapeWire). Answers to a game are paced : BeamMP's server writes to
@@ -213,7 +214,7 @@ local function relay(playerID, req, body)
             local data = U.decode(text)
             return fail(playerID, req.id, 0, data and data.error or "The site didn't answer.")
         end
-        -- a race uploaded from the window : the site's answers about this map's races may change
+        -- a race uploaded from a game : the site's answers about this map's races may change
         if req.method == "POST" and req.path == "/api/game/routes" and status < 300 and BJL.courses then
             BJL.courses.forgetRoutes(BJL.courses.map)
         end

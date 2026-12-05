@@ -5,143 +5,142 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>BeamJoy Live harness</title>
   <style>
-    body { margin: 0; min-height: 100vh; background: #3a4a3a linear-gradient(160deg, #5a6d58, #2b3530); font-family: system-ui, sans-serif; }
-    #fake { position: fixed; left: 12px; bottom: 12px; display: flex; flex-wrap: wrap; gap: 6px; max-width: 60vw; }
-    #fake button { font: 12px system-ui; padding: 6px 8px; }
+    body { margin: 0; min-height: 100vh; background: #3a4a3a linear-gradient(160deg, #5a6d58, #2b3530); font-family: "Noto Sans", system-ui, sans-serif; font-size: 15px; }
+    #bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: rgba(0, 0, 0, 0.55); color: #eee; font: 13px system-ui; }
+    #bar button { font: 12px system-ui; padding: 5px 8px; }
+    #log { white-space: pre-wrap; font: 12px ui-monospace, monospace; color: #dfe; margin: 0 12px; max-height: 12em; overflow: auto; }
+    #pages { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px 12px 40px; align-items: flex-start; }
+    /* the main window's side panel, laid out in a row here instead of fixed beside the rail */
+    #pages .bjr { position: static; }
+    #pages .bjr-panel { position: relative !important; inset: auto !important; max-height: none !important; transform: none !important; }
+    #pages .num { color: #fff; font: 11px system-ui; opacity: 0.6; margin-bottom: 2px; }
   </style>
   <script src="/angular.js"></script>
 </head>
 <body>
-  <!-- The game's UI creates this element for the module. -->
-  <bjlive></bjlive>
-  <div id="fake">
-    <button onclick="fake.toggle()">Shift+F4</button>
-    <button onclick="fake.lap()">Finish a lap</button>
-    <button onclick="fake.disqualify()">Disqualified</button>
-    <button onclick="fake.openFromPage()">BeamJoy page: Upload</button>
+  <div id="bar">
+    <b>BeamJoy Live</b>
+    <span id="status">loading…</span>
+    <span style="flex: 1"></span>
+    <button id="run-worker">Run the UI module: 2 screenshots, an aerial, upload</button>
   </div>
+  <pre id="log"></pre>
+  <div id="pages" ng-controller="Pages as pages">
+    <div ng-repeat="p in pages.list track by $index">
+      <div class="num">#{{$index}}</div>
+      <div class="bjr">
+        <section class="bjr-panel wide">
+          <header>
+            <div>
+              <span class="eyebrow"><span class="bjr-word">BeamJoyLive</span></span>
+              <h2 class="bjr-title">BeamJoy Live</h2>
+            </div>
+          </header>
+          <div class="panel-body">
+            <bj-plugin-page page="p"></bj-plugin-page>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
   <script type="module">
-    // A stand-in for the game's Lua: answers beamjoyLive_main.dispatch(...) calls the way
-    // lua/ge/extensions/beamjoyLive/main.lua does, with a race from fixtures/race.json.
-    const site = new URLSearchParams(location.search).get("site") || "http://localhost:3000";
-    const raceFile = new URLSearchParams(location.search).get("race") || "race.json";
-    const race = await (await fetch(`/fixtures/${raceFile}`)).json();
-    const shot = await (await fetch("/fixtures/shot.txt")).text().catch(() => "");
-    const state = {
-      version: "harness",
-      config: { siteUrl: site, leaderboards: true, uploads: true, liveSessions: true, serverName: "Harness Server" },
-      account: JSON.parse(localStorage.getItem("harness.account") || "null"),
-      level: race.level || "west_coast_usa",
-      levelTitle: "West Coast, USA",
-      selfName: "HarnessDriver",
-      reporter: true,
-      beamjoy: true,
+    // BeamJoy's page component and its form controls, from a BeamJoy-Revived checkout (BJ_REPO) ;
+    // what they need from the rest of BeamJoy's UI is stood in for here.
+    const params = new URLSearchParams(location.search);
+    const log = (...a) => (document.getElementById("log").textContent += a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ") + "\n");
+    window.harnessLog = [];
+    const translations = {
+      "beamjoy.window.main.plugin.from": "From",
+      "beamjoy.window.main.plugin.empty": "Nothing here yet.",
     };
-    const course = () => ({
-      raceId: 1, name: race.name, level: state.level, mapName: state.levelTitle, loopable: !!race.loopable,
-      gates: race.gates.map((g) => [g.pos.x, g.pos.y, g.pos.z]),
+    const bj = angular.module("beamjoy", []);
+    bj.filter("translate", () => (key) => translations[key] ?? key);
+    bj.service("beamjoyStore", function () {
+      this.players = { self: { playerID: 1 } };
+      this.pluginUi = {};
+      this.send = (event, args) => {
+        window.harnessLog.push([event, args]);
+        if (event === "BJPluginPageAction") log("click", args[2], args[3]);
+      };
     });
-    const emit = (event, payload) => {
-      const $root = angular.element(document.body).injector().get("$rootScope");
-      $root.$broadcast("BJLEvent", { event, payload });
+    bj.factory("beamjoyLeaderboardFormat", () => ({
+      time: (ms) => {
+        const t = Math.round(ms), m = Math.floor(t / 60000), s = ((t % 60000) / 1000).toFixed(3);
+        return m ? `${m}:${s.padStart(6, "0")}` : s;
+      },
+    }));
+    // BeamJoy's bj-select wraps the game's Angular Material md-select, not loaded here : a plain one
+    bj.component("bjSelect", {
+      bindings: { ngModel: "=", options: "<" },
+      template: '<select class="bjr-input" ng-model="$ctrl.ngModel" ng-options="o.value as o.label for o in $ctrl.options" ' +
+        'style="width: 100%; padding: 0.35em; background: #23262d; color: #ebebeb; border: 1px solid #444; border-radius: 3px"></select>',
+    });
+    for (const c of ["toggle", "slider", "confirm", "pluginOptions", "pluginPage"]) {
+      await import(`/ui/modModules/beamjoy/cmps/${c}/app.js`);
+    }
+    // the main window's own look (its .bjr tokens, buttons, fields)
+    const main = await (await fetch("/ui/modModules/beamjoy/windows/main/app.html")).text();
+    const style = document.createElement("style");
+    style.textContent = (/<style>([\s\S]*?)<\/style>/.exec(main) || [])[1] || "";
+    document.head.prepend(style);
+
+    const pages = await (await fetch("/fixtures/pages.local.json")).json().catch(() => []);
+    bj.controller("Pages", function () {
+      this.list = pages.map((blocks, i) => ({ key: `BeamJoyLive/live#${i}`, plugin: "BeamJoyLive", id: "live", blocks }));
+    });
+
+    // the mod's UI module, run with a fake game Lua : what it reports is logged
+    const lib = await import("/ui/modModules/bjlive/lib.js");
+    const shot = await (await fetch("/fixtures/shot.txt")).text();
+    const race = await (await fetch("/fixtures/race.json")).json();
+    const site = params.get("site");
+    const token = params.get("token");
+    const sent = [];
+    const transport = site
+      ? lib.fetchTransport(() => site, () => token)
+      : async (req) => {
+          // no site : the upload is checked here, answered like the site does
+          sent.push(JSON.parse(req.body));
+          return { status: 201, text: JSON.stringify({ slug: "harness-race", url: "https://site.example/routes/harness-race" }) };
+        };
+    const reports = [];
+    const uploader = lib.createUploader({
+      lua: (event, payload) => {
+        reports.push([event, payload]);
+        log("lua", event, payload);
+      },
+      site: lib.createSite(() => site || "https://site.example", transport),
+      getLevel: () => race.level || "west_coast_usa",
+    });
+    window.runWorker = async () => {
+      const raceId = 1;
+      uploader.reset({ raceId });
+      await uploader.captured({ kind: "screenshot", raceId, dataUrl: shot });
+      await uploader.captured({ kind: "screenshot", raceId, dataUrl: shot });
+      const xs = race.gates.map((g) => g.pos.x), ys = race.gates.map((g) => g.pos.y);
+      const area = [Math.min(...xs) - 100, Math.min(...ys) - 100, Math.max(...xs) + 100, Math.max(...ys) + 100];
+      const halfHeight = (area[3] - area[1]) / 4 + 20;
+      [[0.25, 0.75], [0.75, 0.75], [0.25, 0.25], [0.75, 0.25]].forEach(([fx, fy], i) =>
+        uploader.captured({ kind: "aerialTile", raceId, index: i + 1, count: 4, area, dataUrl: shot, halfHeight,
+          center: [area[0] + (area[2] - area[0]) * fx, area[1] + (area[3] - area[1]) * fy] }));
+      await uploader.captured({ kind: "aerial", raceId, done: true, area });
+      uploader.remove({ raceId, what: "screenshot" });
+      const result = await uploader.upload({ kind: "route", raceId, race, level: race.level || "west_coast_usa",
+        form: { title: race.name + " (harness)", description: "From the harness", surface: "asphalt", tags: "test", cornersOverride: 7 } });
+      const body = sent[0];
+      return {
+        result,
+        reports,
+        body: body && { shareCode: body.shareCode.slice(0, 8), images: body.images.length, aerial: !!body.aerial,
+          bounds: body.aerial && body.aerial.bounds, title: body.title, cornersOverride: body.cornersOverride, level: body.level },
+      };
     };
-    window.calls = [];
-    const handlers = {
-      ready: () => {
-        emit("BJLState", state);
-        emit("BJLRaces", [{ id: 1, name: race.name, loopable: !!race.loopable, gates: race.gates.length, props: (race.props || []).length }]);
-      },
-      saveAccount: (token, user) => {
-        state.account = { token, user };
-        localStorage.setItem("harness.account", JSON.stringify(state.account));
-        emit("BJLState", state);
-      },
-      clearAccount: () => {
-        state.account = null;
-        localStorage.removeItem("harness.account");
-        emit("BJLState", state);
-      },
-      // BeamJoy sends a race's props when asked (beamjoy_races.getProps) : the race comes a moment later
-      requestRace: (id) => setTimeout(() => emit("BJLRace", { id, race, course: course() }), 400),
-      captureScreenshot: () => setTimeout(() => emit("BJLCaptured", { kind: "screenshot", dataUrl: shot }), 300),
-      // like capture.lua : a 2 x 2 grid of shots over the race, then "aerial" when done
-      captureAerial: (raceId) => {
-        const xs = race.gates.map((g) => g.pos.x), ys = race.gates.map((g) => g.pos.y);
-        const area = [Math.min(...xs) - 100, Math.min(...ys) - 100, Math.max(...xs) + 100, Math.max(...ys) + 100];
-        const halfHeight = (area[3] - area[1]) / 4 + 20;
-        const centers = [[0.25, 0.75], [0.75, 0.75], [0.25, 0.25], [0.75, 0.25]].map(([fx, fy]) =>
-          [area[0] + (area[2] - area[0]) * fx, area[1] + (area[3] - area[1]) * fy]);
-        centers.forEach((center, i) => setTimeout(() => emit("BJLCaptured",
-          { kind: "aerialTile", raceId, index: i + 1, count: 4, area, dataUrl: shot, center, halfHeight }), 200 * (i + 1)));
-        setTimeout(() => emit("BJLCaptured", { kind: "aerial", raceId, done: true, area }), 1200);
-      },
-      requestRoads: () => emit("BJLRoads", { level: state.level, map: null }),
-      // ?relay=1 : the in-game path. Here the fake "Lua" makes the request the server plugin would.
-      http: async (id, method, path, body, contentType) => {
-        const headers = {};
-        if (state.account) headers.Authorization = `Bearer ${state.account.token}`;
-        if (body) headers["Content-Type"] = contentType || "application/json";
-        let status = 0, text = "";
-        try {
-          const res = await fetch(site + path, { method, headers, body: body || undefined });
-          status = res.status;
-          text = await res.text();
-        } catch (e) {}
-        emit("BJLHttpResult", { id, status, body: text });
-      },
-      openUrl: (url) => console.log("openUrl", url),
-      notify: (msg) => console.log("notify", msg),
-    };
-    window.bngApi = {
-      serializeToLua: (v) => JSON.stringify(v ?? null),
-      engineLua: (cmd) => {
-        const m = /^beamjoyLive_main\.dispatch\((.*?), (.*)\)$/s.exec(cmd);
-        if (!m) return;
-        const event = JSON.parse(m[1]);
-        const args = JSON.parse(m[2]) || [];
-        window.calls.push([event, ...args]);
-        (handlers[event] || (() => {}))(...args);
-      },
-    };
-    // The server plugin's part : it posts a lap BeamJoy's API reported (Server/BeamJoyLive/lib/laps.lua)
-    // and tells the game what became of it. Here the page posts it itself, one run of laps.
-    const run = `harness-${Date.now()}#1#k1`;
-    let runLap = 0;
-    let route = null;
-    const siteJson = async (method, path, body) => {
-      const headers = { "Content-Type": "application/json" };
-      if (state.account) headers.Authorization = `Bearer ${state.account.token}`;
-      const res = await fetch(site + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-      return { status: res.status, data: await res.json().catch(() => ({})) };
-    };
-    const routeOf = async () => route || (route = (await siteJson("POST", "/api/game/routes/match", course())).data.route);
-    window.fake = {
-      toggle: () => emit("BJLToggle", {}),
-      lap: async (lapMs = 299000 + Math.round(Math.random() * 20000)) => {
-        runLap++;
-        // a circuit's first lap from the grid is a standing start, the rest flying
-        const start = race.loopable && runLap > 1 ? "flying" : "standing";
-        const r = await routeOf();
-        if (!r) return emit("BJLLapResult", { name: race.name, lapMs, start, status: "unlisted" });
-        const { status, data } = await siteJson("POST", "/api/game/laps",
-          { route: r.slug, lapMs, vehicle: "Hirochi SBR4", playerName: state.selfName, start, run, runLap });
-        emit("BJLLapResult", { name: r.title, route: r, lapMs, start, ...(status === 200 ? { status: "posted", ...data }
-          : { status: status === 429 ? "duplicate" : "failed", error: data.error }) });
-      },
-      disqualify: async () => {
-        const r = await routeOf();
-        if (!r) return;
-        await siteJson("POST", "/api/game/laps/withdraw", { route: r.slug, run });
-        emit("BJLLapResult", { name: r.title, route: r, status: "withdrawn" });
-      },
-      // the BeamJoy Live page's "Upload a race"
-      openFromPage: () => emit("BJLOpen", { tab: "upload" }),
-      emit,
-    };
-    // The game's UI must go through the server plugin's relay; this page can fetch the site itself.
-    window.BJL_DIRECT_FETCH = !new URLSearchParams(location.search).get("relay");
-    await import("/ui/modModules/bjlive/bjlive.js");
-    angular.bootstrap(document, ["bjlive"]);
+    document.getElementById("run-worker").onclick = async () => log("result", await window.runWorker());
+
+    angular.bootstrap(document.getElementById("pages"), ["beamjoy"]);
+    document.getElementById("status").textContent = `${pages.length} page states (run lua_tests.py with BJL_PAGES to refresh)`;
+    window.harnessReady = true;
   </script>
 </body>
 </html>
